@@ -2,6 +2,7 @@ package com.ec.mokshitha_collections.service;
 
 import com.ec.mokshitha_collections.dto.product.ProductDetailResponse;
 import com.ec.mokshitha_collections.dto.product.ProductSummaryResponse;
+import com.ec.mokshitha_collections.dto.product.ShopCardResponse;
 import com.ec.mokshitha_collections.entity.Product;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -36,6 +37,21 @@ public interface ProductService {
                                               Set<Long> offerProductIds,
                                               Set<Long> offerCategoryIds,
                                               Pageable pageable);
+
+    /**
+     * Shop grid: one card per variant, with the same filters as {@link #listProducts}.
+     * Variants of the same product are spread apart rather than shown back to back.
+     */
+    Page<ShopCardResponse> listShopCards(Long categoryId,
+                                         String categorySlug,
+                                         BigDecimal minPrice,
+                                         BigDecimal maxPrice,
+                                         String search,
+                                         Set<Long> offerProductIds,
+                                         Set<Long> offerCategoryIds,
+                                         String sort,
+                                         int page,
+                                         int size);
 
     /** Detail view: product + category + variants + images + review aggregates. */
     ProductDetailResponse getProductDetail(Long productId);

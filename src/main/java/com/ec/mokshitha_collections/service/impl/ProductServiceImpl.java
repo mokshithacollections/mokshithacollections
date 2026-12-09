@@ -3,6 +3,7 @@ package com.ec.mokshitha_collections.service.impl;
 import com.ec.mokshitha_collections.dto.category.CategoryResponse;
 import com.ec.mokshitha_collections.dto.product.ProductDetailResponse;
 import com.ec.mokshitha_collections.dto.product.ProductSummaryResponse;
+import com.ec.mokshitha_collections.dto.product.ShopCardResponse;
 import com.ec.mokshitha_collections.dto.product.VariantImageResponse;
 import com.ec.mokshitha_collections.dto.product.VariantResponse;
 import com.ec.mokshitha_collections.entity.Product;
@@ -16,16 +17,27 @@ import com.ec.mokshitha_collections.repository.ProductVariantImageRepository;
 import com.ec.mokshitha_collections.repository.ProductVariantRepository;
 import com.ec.mokshitha_collections.service.ProductService;
 import com.ec.mokshitha_collections.service.product.ProductSpecifications;
+import com.ec.mokshitha_collections.service.product.ShopCardOrdering;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Service
@@ -86,6 +98,124 @@ public class ProductServiceImpl implements ProductService {
                     .collect(Collectors.toMap(r -> (Long) r[0], r -> ((Long) r[1]).intValue()));
 
         return page.map(p -> toSummary(p, colorCounts.getOrDefault(p.getProductId(), 0)));
+    }
+
+    /** Sort fields the shop dropdown offers; anything else falls back to Newest. */
+    private static final Set<String> SHOP_SORT_FIELDS = Set.of("createdAt", "price", "name");
+    private static final ZoneId SHOP_ZONE = ZoneId.of("Asia/Kolkata");
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page<ShopCardResponse> listShopCards(Long categoryId,
+                                                String categorySlug,
+                                                BigDecimal minPrice,
+                                                BigDecimal maxPrice,
+                                                String search,
+                                                Set<Long> offerProductIds,
+                                                Set<Long> offerCategoryIds,
+                                                String sort,
+                                                int page,
+                                                int size) {
+        Specification<Product> spec = Specification.allOf(
+                ProductSpecifications.isActive(),
+                ProductSpecifications.hasCategory(categoryId),
+                ProductSpecifications.hasCategorySlug(categorySlug),
+                ProductSpecifications.priceAtLeast(minPrice),
+                ProductSpecifications.priceAtMost(maxPrice),
+                ProductSpecifications.matches(search),
+                ProductSpecifications.inOffer(offerProductIds, offerCategoryIds));
+
+        // 1. Every matching product in the shopper's sort order. Cards are per
+        //    variant, so paging happens after expanding, not in SQL. productId
+        //    breaks ties so the order (and so each page) is repeatable.
+        String field = "createdAt";
+        Sort.Direction dir = Sort.Direction.DESC;
+        if (sort != null) {
+            String[] parts = sort.split(",", 2);
+            if (SHOP_SORT_FIELDS.contains(parts[0].trim())) {
+                field = parts[0].trim();
+                dir = parts.length > 1 && parts[1].trim().equalsIgnoreCase("asc")
+                        ? Sort.Direction.ASC : Sort.Direction.DESC;
+            }
+        }
+        List<Product> products = productRepository.findAll(spec,
+                Sort.by(dir, field).and(Sort.by(Sort.Direction.ASC, "productId")));
+        if (products.isEmpty()) return Page.empty(PageRequest.of(Math.max(page, 0), size));
+
+        // 2. All their variants in one query; in-stock colours lead each product.
+        Map<Long, List<ProductVariant>> variantsByProduct = variantRepository
+                .findByProductIdIn(products.stream().map(Product::getProductId).toList())
+                .stream()
+                .sorted(Comparator.comparing((ProductVariant v) -> !isInStock(v))
+                        .thenComparing(ProductVariant::getVariantId))
+                .collect(Collectors.groupingBy(v -> v.getProduct().getProductId(),
+                        LinkedHashMap::new, Collectors.toList()));
+
+        // 3. Spread each product's colours apart (see ShopCardOrdering).
+        final String sortField = field;
+        List<ShopCardOrdering.Entry> entries = products.stream()
+                .map(p -> new ShopCardOrdering.Entry(
+                        p.getProductId(),
+                        variantsByProduct.getOrDefault(p.getProductId(), List.of()).stream()
+                                .map(ProductVariant::getVariantId).toList(),
+                        switch (sortField) {
+                            case "price" -> p.getPrice();
+                            case "name" -> p.getName() == null ? "" : p.getName().trim().toLowerCase();
+                            default -> "all"; // Newest: one group, fully interleaved
+                        }))
+                .toList();
+        long daySeed = LocalDate.now(SHOP_ZONE).toEpochDay();
+        List<ShopCardOrdering.Pick> ordered = ShopCardOrdering.order(entries, daySeed);
+
+        // 4. Cut out the requested page and build only those cards.
+        Pageable pageable = PageRequest.of(Math.max(page, 0), size);
+        int from = (int) Math.min(pageable.getOffset(), ordered.size());
+        int to = Math.min(from + size, ordered.size());
+        List<ShopCardOrdering.Pick> slice = ordered.subList(from, to);
+
+        List<Long> sliceVariantIds = slice.stream()
+                .map(ShopCardOrdering.Pick::variantId).filter(Objects::nonNull).toList();
+        Map<Long, String> imageByVariant = new HashMap<>();
+        if (!sliceVariantIds.isEmpty()) {
+            variantImageRepository.findByVariantIds(sliceVariantIds).forEach(img ->
+                    imageByVariant.putIfAbsent(img.getVariant().getVariantId(), img.getImageUrl()));
+        }
+
+        Map<Long, Product> productById = products.stream()
+                .collect(Collectors.toMap(Product::getProductId, p -> p));
+        Map<Long, ProductVariant> variantById = variantsByProduct.values().stream()
+                .flatMap(List::stream)
+                .collect(Collectors.toMap(ProductVariant::getVariantId, v -> v));
+
+        List<ShopCardResponse> cards = slice.stream().map(pick -> {
+            Product p = productById.get(pick.productId());
+            ProductVariant v = pick.variantId() == null ? null : variantById.get(pick.variantId());
+            long colours = variantsByProduct.getOrDefault(p.getProductId(), List.of()).stream()
+                    .map(x -> x.getColor() == null ? "" : x.getColor().trim().toLowerCase())
+                    .distinct().count();
+            return ShopCardResponse.builder()
+                    .productId(p.getProductId())
+                    .variantId(v == null ? null : v.getVariantId())
+                    .name(p.getName())
+                    .color(v == null ? null : v.getColor())
+                    .size(v == null ? null : v.getSize())
+                    .price(p.getPrice())
+                    .discountPrice(p.getDiscountPrice())
+                    .imageUrl(v != null && imageByVariant.containsKey(v.getVariantId())
+                            ? imageByVariant.get(v.getVariantId()) : p.getImageUrl())
+                    .isFeatured(p.getIsFeatured())
+                    .isBestseller(p.getIsBestseller())
+                    .isTrending(p.getIsTrending())
+                    .inStock(v != null && isInStock(v))
+                    .otherColorCount((int) Math.max(0, colours - 1))
+                    .build();
+        }).toList();
+
+        return new PageImpl<>(cards, pageable, ordered.size());
+    }
+
+    private static boolean isInStock(ProductVariant v) {
+        return v.getStockQuantity() != null && v.getStockQuantity() > 0;
     }
 
     @Override

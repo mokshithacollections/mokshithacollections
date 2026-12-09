@@ -5,9 +5,19 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 
+import java.util.Collection;
 import java.util.List;
 
 public interface ProductVariantImageRepository extends JpaRepository<ProductVariantImage, Long> {
+
+    /** Images for a set of variants, primary first, so the first row seen per
+     *  variant is the one to show on its shop card. */
+    @Query("""
+            SELECT i FROM ProductVariantImage i
+            WHERE i.variant.variantId IN :variantIds
+            ORDER BY i.isPrimary DESC, i.imageId ASC
+            """)
+    List<ProductVariantImage> findByVariantIds(Collection<Long> variantIds);
 
     /** All images for every variant of a given product, primary first. */
     @Query("""

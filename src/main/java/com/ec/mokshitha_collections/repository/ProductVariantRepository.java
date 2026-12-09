@@ -5,6 +5,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -54,6 +55,14 @@ public interface ProductVariantRepository extends JpaRepository<ProductVariant, 
             GROUP BY v.product.productId
             """)
     List<Object[]> countDistinctColorsByProductIds(List<Long> productIds);
+
+    /** Every variant of the given products in one query, for the per-variant shop grid. */
+    @Query("""
+            SELECT v FROM ProductVariant v
+            WHERE v.product.productId IN :productIds
+            ORDER BY v.variantId ASC
+            """)
+    List<ProductVariant> findByProductIdIn(Collection<Long> productIds);
 
     /** Convenience for the toggle endpoint: the first in-stock variant. */
     default Optional<ProductVariant> findFirstInStockByProductId(Long productId) {

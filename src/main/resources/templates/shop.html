@@ -577,6 +577,16 @@
             font-size: 0.85rem;
         }
 
+        /* Per-colour card: the colour name, then "+N more colours" */
+        .product-variants { flex-wrap: wrap; row-gap: 2px; }
+        .product-variants .variant-colour { color: #374151; font-weight: 600; }
+        .product-variants .variant-more { color: #9ca3af; }
+
+        /* A colour that's sold out: dim the photo, keep the card clickable */
+        .product-badge.sold-out { background: #6b7280; }
+        .product-card.is-sold-out .product-image img { opacity: 0.55; filter: grayscale(35%); }
+        .product-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+
         .product-price {
             color: var(--dark-sea-green);
             font-weight: 700;
@@ -1334,15 +1344,28 @@
 
                     <!-- Products Grid -->
                     <div class="row products-container">
-                        <!-- Dynamic product cards from ${products.content} (PageController.shop) -->
+                        <!-- One card per variant (colour) from ${products.content} (PageController.shop).
+                             A product with no variants gets one card with variantId = null. -->
                         <div class="col-6 col-md-6 col-lg-4 col-xl-4"
-                             th:each="product : ${products != null ? products.content : null}">
-                            <div class="product-card">
+                             th:each="product : ${products != null ? products.content : null}"
+                             th:with="hasVariant=${product.variantId != null},
+                                      detailUrl=${product.variantId != null}
+                                          ? @{/product-detail/{id}(id=${product.productId},variant=${product.variantId})}
+                                          : @{/product-detail/{id}(id=${product.productId})},
+                                      inWishlist=${product.variantId != null
+                                          ? (wishlistVariantIds != null and wishlistVariantIds.contains(product.variantId))
+                                          : (wishlistProductIds != null and wishlistProductIds.contains(product.productId))},
+                                      inCart=${product.variantId != null
+                                          ? (cartVariantIds != null and cartVariantIds.contains(product.variantId))
+                                          : (cartProductIds != null and cartProductIds.contains(product.productId))}">
+                            <div class="product-card" th:classappend="${hasVariant and !product.inStock} ? 'is-sold-out'">
                                 <div class="product-image">
-                                    <a th:href="@{/product-detail/{id}(id=${product.productId})}">
-                                        <img th:src="${product.imageUrl}" th:alt="${product.name}">
+                                    <a th:href="${detailUrl}">
+                                        <img th:src="${product.imageUrl}"
+                                             th:alt="${product.name + (hasVariant ? ' - ' + product.color : '')}">
                                     </a>
                                     <div class="product-badges">
+                                        <div class="product-badge sold-out" th:if="${hasVariant and !product.inStock}">Out of stock</div>
                                         <!-- Bestseller/Trending/Featured only on the normal shop, not the sale view -->
                                         <div class="product-badge bestseller" th:if="${shopOffer == null and product.isBestseller != null and product.isBestseller}">Bestseller</div>
                                         <div class="product-badge trending" th:if="${shopOffer == null and product.isTrending != null and product.isTrending}">Trending</div>
@@ -1352,20 +1375,24 @@
                                              th:text="${shopOffer.discountShort}">20%</div>
                                     </div>
                                     <div class="product-wishlist"
-                                         th:classappend="${wishlistProductIds != null and wishlistProductIds.contains(product.productId)} ? 'active'"
-                                         th:attr="data-product-id=${product.productId}, data-name=${product.name}">
-                                        <i th:class="${wishlistProductIds != null and wishlistProductIds.contains(product.productId)} ? 'fas fa-heart' : 'far fa-heart'"></i>
+                                         th:classappend="${inWishlist} ? 'active'"
+                                         th:attr="data-product-id=${product.productId}, data-variant-id=${product.variantId},
+                                                  data-name=${product.name}, data-color=${product.color}">
+                                        <i th:class="${inWishlist} ? 'fas fa-heart' : 'far fa-heart'"></i>
                                     </div>
                                 </div>
                                 <div class="product-content">
-                                    <a th:href="@{/product-detail/{id}(id=${product.productId})}"
+                                    <a th:href="${detailUrl}"
                                        class="product-title"
                                        th:text="${product.name}">Product Name</a>
-								   <div class="product-variants"
-								        th:text="${product.colorCount != null and product.colorCount >= 1 ?
-								                 'Available in ' + product.colorCount + (product.colorCount == 1 ? ' colour' : ' colours') :
-								                 'No variants available'}">
-								   </div>
+                                    <div class="product-variants">
+                                        <th:block th:if="${hasVariant}">
+                                            <span class="variant-colour" th:text="${product.color}">Red</span>
+                                            <span class="variant-more" th:if="${product.otherColorCount > 0}"
+                                                  th:text="'+' + ${product.otherColorCount} + (${product.otherColorCount == 1} ? ' more colour' : ' more colours')">+2 more colours</span>
+                                        </th:block>
+                                        <span th:unless="${hasVariant}">No variants available</span>
+                                    </div>
                                     <div class="product-price">
                                         <!-- Regular price first (struck when discounted), then the offer price -->
                                         <span class="old-price" th:if="${product.discountPrice != null}"
@@ -1386,9 +1413,10 @@
                                               th:text="${shopOffer.discountShort}">20%</span>
                                     </div>
                                     <button class="product-btn"
-                                            th:classappend="${cartProductIds != null and cartProductIds.contains(product.productId)} ? 'in-cart'"
-                                            th:attr="data-product-id=${product.productId}"
-                                            th:text="${cartProductIds != null and cartProductIds.contains(product.productId)} ? 'View Cart' : 'Add to Cart'">Add to Cart</button>
+                                            th:classappend="${inCart} ? 'in-cart'"
+                                            th:attr="data-product-id=${product.productId}, data-variant-id=${product.variantId}"
+                                            th:disabled="${hasVariant and !product.inStock and !inCart}"
+                                            th:text="${inCart} ? 'View Cart' : (${hasVariant and !product.inStock} ? 'Out of Stock' : 'Add to Cart')">Add to Cart</button>
                                 </div>
                             </div>
                         </div>
@@ -1982,12 +2010,21 @@
                 const wishBtn = card ? card.querySelector('.product-wishlist') : null;
                 const productId = (wishBtn && wishBtn.dataset.productId) || this.dataset.productId;
                 const name = card ? card.querySelector('.product-title').textContent.trim() : 'Item';
+                const variantId = this.dataset.variantId;
                 if (!productId) return;
 
                 const original = this.textContent;
                 this.disabled = true;
-                this.textContent = 'Loading...';
+                this.textContent = variantId ? 'Adding...' : 'Loading...';
                 try {
+                    // Each card is one colour: add exactly that variant, no picker.
+                    if (variantId) {
+                        const cart = await addVariantToCart(variantId, 1);
+                        const colour = wishBtn && wishBtn.dataset.color ? ' (' + wishBtn.dataset.color + ')' : '';
+                        markAdded(this, cart, name + colour);
+                        return;
+                    }
+
                     const product = await fetchProductVariants(productId);
                     const variants = (product.variants || []).filter(
                         v => v.stockQuantity != null && v.stockQuantity > 0);
@@ -2093,6 +2130,23 @@
             btn.addEventListener('click', async function () {
                 const productId = this.dataset.productId;
                 if (!productId) return;
+                // Each card is one colour: save/remove exactly that variant.
+                const variantId = this.dataset.variantId ? Number(this.dataset.variantId) : null;
+                if (variantId) {
+                    if (this.dataset.busy) return;
+                    this.dataset.busy = '1';
+                    try {
+                        const added = await toggleWishlistVariant(variantId);
+                        const icon = this.querySelector('i');
+                        this.classList.toggle('active', added);
+                        if (icon) { icon.classList.toggle('fas', added); icon.classList.toggle('far', !added); }
+                        const colour = this.dataset.color ? ' (' + this.dataset.color + ')' : '';
+                        showToast(added ? ((this.dataset.name || 'Item') + colour + ' added to wishlist!')
+                                        : 'Removed from wishlist');
+                    } catch (e) { showToast(e.message, 'error'); }
+                    finally { delete this.dataset.busy; }
+                    return;
+                }
                 try {
                     const product = await fetchProductVariants(productId);
                     const variants = product.variants || [];

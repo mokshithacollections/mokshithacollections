@@ -11,7 +11,6 @@ import com.ec.mokshitha_collections.service.ReviewService;
 import com.ec.mokshitha_collections.service.WishlistService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.stereotype.Controller;
@@ -69,17 +68,15 @@ public class PageController {
                        @RequestParam(defaultValue = "createdAt,desc") String sort,
                        Model model) {
 
-        Pageable pageable = PageRequest.of(page, DEFAULT_PAGE_SIZE, parseSort(sort));
-
         // If a sale banner was clicked, restrict the listing to that offer's items
         // and expose the offer (discount label + live/scheduled) to the template.
         var shopOffer = offer == null ? java.util.Optional.<OfferService.ShopOffer>empty()
                                       : offerService.shopOffer(offer);
-        var products = shopOffer
-                .map(so -> productService.listProducts(categoryId, categorySlug, minPrice, maxPrice,
-                        search, null, so.productIds(), so.categoryIds(), pageable))
-                .orElseGet(() -> productService.listProducts(
-                        categoryId, categorySlug, minPrice, maxPrice, search, null, pageable));
+        // One card per variant (colour); same product's colours are spread apart.
+        var products = productService.listShopCards(categoryId, categorySlug, minPrice, maxPrice, search,
+                shopOffer.map(OfferService.ShopOffer::productIds).orElse(null),
+                shopOffer.map(OfferService.ShopOffer::categoryIds).orElse(null),
+                sort, page, DEFAULT_PAGE_SIZE);
 
         model.addAttribute("products", products);
         model.addAttribute("categories", categoryService.listActive());
@@ -194,20 +191,6 @@ public class PageController {
         // Show each ordered variant's image rather than the product hero.
         model.addAttribute("variantImages", orderService.variantImagesForOrder(order));
         return "order-track";
-    }
-
-    private static Sort parseSort(String sort) {
-        // "field,direction" — fall back to id desc if malformed.
-        try {
-            String[] parts = sort.split(",", 2);
-            String field = parts[0].trim();
-            Sort.Direction dir = parts.length > 1
-                    ? Sort.Direction.fromString(parts[1].trim())
-                    : Sort.Direction.ASC;
-            return Sort.by(dir, field);
-        } catch (Exception ignored) {
-            return Sort.by(Sort.Direction.DESC, "createdAt");
-        }
     }
 
     /** Holds the active shop filter selection so the template can reflect them in the UI. */
