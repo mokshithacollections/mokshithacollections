@@ -72,7 +72,7 @@ public class PageController {
         // and expose the offer (discount label + live/scheduled) to the template.
         var shopOffer = offer == null ? java.util.Optional.<OfferService.ShopOffer>empty()
                                       : offerService.shopOffer(offer);
-        // One card per variant (colour); same product's colours are spread apart.
+        // One card per variant (colour); a product's colours sit next to each other.
         var products = productService.listShopCards(categoryId, categorySlug, minPrice, maxPrice, search,
                 shopOffer.map(OfferService.ShopOffer::productIds).orElse(null),
                 shopOffer.map(OfferService.ShopOffer::categoryIds).orElse(null),

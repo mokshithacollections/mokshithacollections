@@ -29,8 +29,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.time.LocalDate;
-import java.time.ZoneId;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -102,7 +100,6 @@ public class ProductServiceImpl implements ProductService {
 
     /** Sort fields the shop dropdown offers; anything else falls back to Newest. */
     private static final Set<String> SHOP_SORT_FIELDS = Set.of("createdAt", "price", "name");
-    private static final ZoneId SHOP_ZONE = ZoneId.of("Asia/Kolkata");
 
     @Override
     @Transactional(readOnly = true)
@@ -151,21 +148,14 @@ public class ProductServiceImpl implements ProductService {
                 .collect(Collectors.groupingBy(v -> v.getProduct().getProductId(),
                         LinkedHashMap::new, Collectors.toList()));
 
-        // 3. Spread each product's colours apart (see ShopCardOrdering).
-        final String sortField = field;
+        // 3. Products in sort order, each product's colours together (see ShopCardOrdering).
         List<ShopCardOrdering.Entry> entries = products.stream()
                 .map(p -> new ShopCardOrdering.Entry(
                         p.getProductId(),
                         variantsByProduct.getOrDefault(p.getProductId(), List.of()).stream()
-                                .map(ProductVariant::getVariantId).toList(),
-                        switch (sortField) {
-                            case "price" -> p.getPrice();
-                            case "name" -> p.getName() == null ? "" : p.getName().trim().toLowerCase();
-                            default -> "all"; // Newest: one group, fully interleaved
-                        }))
+                                .map(ProductVariant::getVariantId).toList()))
                 .toList();
-        long daySeed = LocalDate.now(SHOP_ZONE).toEpochDay();
-        List<ShopCardOrdering.Pick> ordered = ShopCardOrdering.order(entries, daySeed);
+        List<ShopCardOrdering.Pick> ordered = ShopCardOrdering.order(entries);
 
         // 4. Cut out the requested page and build only those cards.
         Pageable pageable = PageRequest.of(Math.max(page, 0), size);

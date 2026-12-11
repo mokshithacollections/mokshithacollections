@@ -40,7 +40,7 @@ public interface ProductService {
 
     /**
      * Shop grid: one card per variant, with the same filters as {@link #listProducts}.
-     * Variants of the same product are spread apart rather than shown back to back.
+     * Products follow the chosen sort, with each product's colours next to each other.
      */
     Page<ShopCardResponse> listShopCards(Long categoryId,
                                          String categorySlug,
