@@ -23,12 +23,16 @@ import com.ec.mokshitha_collections.repository.ProductVariantRepository;
 import com.ec.mokshitha_collections.repository.UserWishlistRepository;
 import com.ec.mokshitha_collections.service.ProductService;
 import com.ec.mokshitha_collections.service.impl.ProductServiceImpl;
+import com.ec.mokshitha_collections.service.product.ProductSpecifications;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
@@ -55,13 +59,18 @@ public class AdminProductService {
         return productRepository.findAll(pageable).map(ProductServiceImpl::toSummary);
     }
 
-    /** Admin grid with optional name search (blank = all products). */
+    /**
+     * Admin grid (active + inactive). Optional filters, both null/blank = everything:
+     * {@code categoryId} keeps products in that category or any of its
+     * sub-categories (e.g. a top-level group like "Moksha Studio");
+     * {@code search} matches the name or SKU, case-insensitive.
+     */
     @Transactional(readOnly = true)
-    public Page<ProductSummaryResponse> listAll(String search, Pageable pageable) {
-        Page<Product> page = (search == null || search.isBlank())
-                ? productRepository.findAll(pageable)
-                : productRepository.findByNameContainingIgnoreCase(search.trim(), pageable);
-        return page.map(ProductServiceImpl::toSummary);
+    public Page<ProductSummaryResponse> listAll(String search, Long categoryId, Pageable pageable) {
+        Specification<Product> spec = Specification.allOf(
+                ProductSpecifications.hasCategory(categoryId),
+                ProductSpecifications.matches(search));
+        return productRepository.findAll(spec, pageable).map(ProductServiceImpl::toSummary);
     }
 
     /** Full (unpaged) product summary list for admin pickers (e.g. offer item selection). */
@@ -202,6 +211,16 @@ public class AdminProductService {
         return productService.getProductDetail(productId);
     }
 
+    /**
+     * Deletes one variant together with everything that points at it:
+     * its uploaded images (rows + files), cart lines and wishlist entries.
+     * Order history is unaffected (order lines keep snapshots, not FKs).
+     *
+     * DB rows go first, children before the variant, in one transaction. The
+     * image files are removed only AFTER the commit — if anything fails and the
+     * transaction rolls back, the variant keeps its images instead of ending up
+     * with rows that point at files we already deleted.
+     */
     @Transactional
     public void deleteVariant(Long productId, Long variantId) {
         ProductVariant v = variantRepository.findById(variantId)
@@ -209,10 +228,30 @@ public class AdminProductService {
         if (!v.getProduct().getProductId().equals(productId)) {
             throw new BadRequestException("Variant does not belong to this product");
         }
-        // Best-effort: also remove its images from disk so we don't leak files.
-        imageRepository.findByVariantVariantIdOrderByIsPrimaryDescImageIdAsc(variantId)
-                .forEach(img -> imageStorageService.delete(img.getImageUrl()));
+
+        // Remember the files before the rows are gone. Never delete a file that
+        // is also in use as the product's hero image.
+        String heroUrl = v.getProduct().getImageUrl();
+        List<String> fileUrls = imageRepository.findImageUrlsByVariantId(variantId).stream()
+                .filter(url -> url != null && !url.equals(heroUrl))
+                .toList();
+
+        imageRepository.deleteByVariantId(variantId);     // FK -> variant
+        cartItemRepository.deleteByVariantId(variantId);  // FK -> variant
+        wishlistRepository.deleteByVariantId(variantId);  // FK -> variant
         variantRepository.delete(v);
+        variantRepository.flush();                        // surface FK errors here, not at commit
+
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    fileUrls.forEach(imageStorageService::delete);
+                }
+            });
+        } else {
+            fileUrls.forEach(imageStorageService::delete);
+        }
     }
 
     /* ---------- Images ---------- */

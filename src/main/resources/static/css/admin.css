@@ -403,3 +403,15 @@ table.admin-table tr:last-child td { border-bottom: 0; }
     table.admin-table td, table.admin-table th { white-space: nowrap; }
     .stat-card .value { font-size: 1.6rem; }
 }
+
+/* Pill filter tabs (offers status, products category). Work as <button> or <a>. */
+.filter-tabs { display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; }
+.filter-tab {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 8px 16px; border-radius: 999px; cursor: pointer;
+    border: 1px solid var(--admin-border); background: #fff;
+    color: var(--admin-text); font-size: 0.9rem; font-weight: 500;
+    text-decoration: none;
+}
+.filter-tab:hover { background: var(--admin-bg); text-decoration: none; }
+.filter-tab.active { background: var(--admin-primary); color: #fff; border-color: var(--admin-primary); }

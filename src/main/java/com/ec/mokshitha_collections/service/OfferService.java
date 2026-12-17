@@ -122,6 +122,30 @@ public class OfferService {
             disc = disc.min(selling);
             return selling.subtract(disc).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
         }
+
+        /** Same item-scoped rule as checkout: no restriction = everything, else product or (parent) category. */
+        public boolean appliesTo(Long productId, Long categoryId, Long parentCategoryId) {
+            boolean noProducts = productIds == null || productIds.isEmpty();
+            boolean noCategories = categoryIds == null || categoryIds.isEmpty();
+            if (noProducts && noCategories) return true;
+            if (!noProducts && productIds.contains(productId)) return true;
+            return !noCategories
+                    && ((categoryId != null && categoryIds.contains(categoryId))
+                        || (parentCategoryId != null && categoryIds.contains(parentCategoryId)));
+        }
+    }
+
+    /**
+     * Every offer the shop should advertise on product cards: active and not yet
+     * ended, running ones first, then by the admin's priority (as on the banner).
+     */
+    @Transactional(readOnly = true)
+    public List<ShopOffer> currentShopOffers() {
+        LocalDateTime now = LocalDateTime.now();
+        return offerRepository.findByActiveTrueAndEndAtAfterOrderByPriorityDescStartAtAsc(now).stream()
+                .map(o -> toShopOffer(o, now))
+                .sorted(java.util.Comparator.comparing((ShopOffer s) -> !s.live())) // stable: keeps priority order
+                .toList();
     }
 
     /**
@@ -137,7 +161,10 @@ public class OfferService {
 
         LocalDateTime now = LocalDateTime.now();
         if (now.isAfter(o.getEndAt())) return Optional.empty(); // expired — nothing to show
+        return Optional.of(toShopOffer(o, now));
+    }
 
+    private static ShopOffer toShopOffer(Offer o, LocalDateTime now) {
         boolean live = !now.isBefore(o.getStartAt());
         boolean percentage = o.getDiscountType() == OfferDiscountType.PERCENTAGE;
         String label = percentage
@@ -147,13 +174,13 @@ public class OfferService {
                 ? strip(o.getDiscountValue()) + "%"
                 : "₹" + strip(o.getDiscountValue());
 
-        return Optional.of(new ShopOffer(
+        return new ShopOffer(
                 o.getOfferId(), o.getName(), label, shortLabel, live,
                 o.getStartAt().format(DAY_MONTH_YEAR),
                 percentage, o.getDiscountValue(), o.getMaxDiscountAmount(),
                 Boolean.TRUE.equals(o.getApplyOnMrp()),
                 new HashSet<>(o.getProductIds()),
-                new HashSet<>(o.getCategoryIds())));
+                new HashSet<>(o.getCategoryIds()));
     }
 
     /* ===================== Checkout coupon ===================== */

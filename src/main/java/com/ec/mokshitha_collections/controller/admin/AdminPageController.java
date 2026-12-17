@@ -1,5 +1,6 @@
 package com.ec.mokshitha_collections.controller.admin;
 
+import com.ec.mokshitha_collections.dto.category.CategoryResponse;
 import com.ec.mokshitha_collections.dto.product.ProductDetailResponse;
 import com.ec.mokshitha_collections.entity.OrderStatus;
 import com.ec.mokshitha_collections.entity.User;
@@ -32,6 +33,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.Comparator;
+import java.util.List;
 
 /**
  * Server-rendered admin UI. All write operations are performed by the
@@ -81,11 +84,26 @@ public class AdminPageController {
 
     @GetMapping("/products")
     public String products(@RequestParam(required = false) String search,
+                           @RequestParam(required = false) Long group,
                            @RequestParam(defaultValue = "0") int page,
                            Model model) {
-        Pageable pageable = PageRequest.of(page, 20, Sort.by(Sort.Direction.DESC, "createdAt"));
-        model.addAttribute("products", productService.listAll(search, pageable));
+        // Filter tabs: "All" + every top-level category (Mokshitha Collections, Moksha
+        // Studio, ...). A tab shows the group's own products and its sub-categories'.
+        List<CategoryResponse> groups = categoryService.listAll().stream()
+                .filter(c -> c.getParentId() == null)
+                .sorted(Comparator.comparing(c -> c.getName().toLowerCase()))
+                .toList();
+        CategoryResponse selectedGroup = group == null ? null : groups.stream()
+                .filter(g -> g.getCategoryId().equals(group)).findFirst().orElse(null);
+        Long groupId = selectedGroup != null ? selectedGroup.getCategoryId() : null; // unknown id → All
+
+        Pageable pageable = PageRequest.of(Math.max(page, 0), 20,
+                Sort.by(Sort.Direction.DESC, "createdAt").and(Sort.by("productId")));
+        model.addAttribute("products", productService.listAll(search, groupId, pageable));
         model.addAttribute("search", search);
+        model.addAttribute("groups", groups);
+        model.addAttribute("group", groupId);
+        model.addAttribute("selectedGroup", selectedGroup);
         return "admin/products";
     }
 

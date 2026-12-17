@@ -20,6 +20,11 @@ public interface CartItemRepository extends JpaRepository<CartItem, Long> {
             """)
     void deleteByProductId(Long productId);
 
+    /** Remove every cart line for one variant (variant delete). */
+    @Modifying
+    @Query("DELETE FROM CartItem ci WHERE ci.variant.variantId = :variantId")
+    int deleteByVariantId(Long variantId);
+
     long countByCartCartId(Long cartId);
 
     /** Returns the distinct product ids currently in this user's cart — used

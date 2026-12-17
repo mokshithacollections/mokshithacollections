@@ -198,6 +198,9 @@ public class ProductServiceImpl implements ProductService {
                     .isTrending(p.getIsTrending())
                     .inStock(v != null && isInStock(v))
                     .otherColorCount((int) Math.max(0, colours - 1))
+                    .categoryId(p.getCategory() != null ? p.getCategory().getCategoryId() : null)
+                    .parentCategoryId(p.getCategory() != null && p.getCategory().getParent() != null
+                            ? p.getCategory().getParent().getCategoryId() : null)
                     .build();
         }).toList();
 

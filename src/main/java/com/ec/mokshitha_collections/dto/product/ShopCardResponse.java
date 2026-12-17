@@ -32,4 +32,7 @@ public class ShopCardResponse {
     private final boolean inStock;
     /** How many other colours this product comes in (for "+N more colours"). */
     private final int otherColorCount;
+    /** Product's category and its parent, so category-wide offers can be matched. */
+    private final Long categoryId;
+    private final Long parentCategoryId;
 }

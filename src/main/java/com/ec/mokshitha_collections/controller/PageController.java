@@ -22,7 +22,9 @@ import org.springframework.web.bind.annotation.RequestParam;
 import com.ec.mokshitha_collections.dto.cart.CartItemResponse;
 
 import java.math.BigDecimal;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Wires every Thymeleaf template under src/main/resources/templates to a URL.
@@ -84,18 +86,35 @@ public class PageController {
         model.addAttribute("offerId", offer);
         // Active sales (LIVE + SCHEDULED) so the filter can list them like categories.
         model.addAttribute("saleOffers", offerService.listActiveBanners());
-        shopOffer.ifPresent(so -> {
-            model.addAttribute("shopOffer", so);
-            // The exact after-offer price per product (shown for live AND upcoming sales).
-            java.util.Map<Long, java.math.BigDecimal> offerPrices = new java.util.HashMap<>();
-            products.getContent().forEach(p -> {
-                java.math.BigDecimal cp = so.checkoutPrice(p.getPrice(), p.getDiscountPrice());
-                if (cp != null) offerPrices.put(p.getProductId(), cp);
+        shopOffer.ifPresent(so -> model.addAttribute("shopOffer", so));
+
+        // Sale price on each card whose product is in an offer: the clicked offer in
+        // the sale view, otherwise the best current offer covering that product
+        // (running before upcoming, then admin priority). Shown for live AND upcoming sales.
+        List<OfferService.ShopOffer> candidates = shopOffer.map(List::of)
+                .orElseGet(offerService::currentShopOffers);
+        Map<Long, CardOffer> cardOffers = new HashMap<>();
+        if (!candidates.isEmpty()) {
+            products.getContent().forEach(card -> {
+                if (cardOffers.containsKey(card.getProductId())) return;
+                candidates.stream()
+                        .filter(so -> so.appliesTo(card.getProductId(), card.getCategoryId(), card.getParentCategoryId()))
+                        .findFirst()
+                        .ifPresent(so -> cardOffers.put(card.getProductId(), new CardOffer(
+                                so.live(), so.checkoutPrice(card.getPrice(), card.getDiscountPrice()),
+                                so.discountShort())));
             });
-            model.addAttribute("offerPrices", offerPrices);
-        });
+        }
+        model.addAttribute("cardOffers", cardOffers);
         return "shop";
     }
+
+    /**
+     * The sale shown on one product card. {@code price} is the exact after-offer
+     * unit price, or null for a fixed-rupee offer (taken off the order total at
+     * checkout, so the card shows the discount instead).
+     */
+    public record CardOffer(boolean live, BigDecimal price, String discountShort) {}
 
     @GetMapping("/product-detail/{productId}")
     public String productDetail(@PathVariable Long productId,

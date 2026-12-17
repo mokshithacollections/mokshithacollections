@@ -2,17 +2,6 @@
 <html xmlns:th="http://www.thymeleaf.org">
 <head th:replace="~{admin/_layout :: head('Offers')}"></head>
 <body>
-<style>
-    .filter-tabs { display: flex; gap: 8px; margin-bottom: 18px; flex-wrap: wrap; }
-    .filter-tab {
-        display: inline-flex; align-items: center; gap: 8px;
-        padding: 8px 16px; border-radius: 999px; cursor: pointer;
-        border: 1px solid var(--admin-border); background: #fff;
-        color: var(--admin-text); font-size: 0.9rem; font-weight: 500;
-    }
-    .filter-tab:hover { background: var(--admin-bg); }
-    .filter-tab.active { background: var(--admin-primary); color: #fff; border-color: var(--admin-primary); }
-</style>
 <div class="admin-shell">
     <aside th:replace="~{admin/_layout :: sidebar('offers')}"></aside>
 

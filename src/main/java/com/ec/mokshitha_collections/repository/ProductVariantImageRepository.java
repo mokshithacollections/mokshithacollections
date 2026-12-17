@@ -36,4 +36,14 @@ public interface ProductVariantImageRepository extends JpaRepository<ProductVari
             WHERE i.variant.variantId IN (SELECT v.variantId FROM ProductVariant v WHERE v.product.productId = :productId)
             """)
     void deleteByProductId(Long productId);
+
+    /** Just the file URLs of one variant's images — read before a variant delete
+     *  without loading the entities into the persistence context. */
+    @Query("SELECT i.imageUrl FROM ProductVariantImage i WHERE i.variant.variantId = :variantId")
+    List<String> findImageUrlsByVariantId(Long variantId);
+
+    /** Bulk-remove all image rows of one variant (variant delete). */
+    @Modifying
+    @Query("DELETE FROM ProductVariantImage i WHERE i.variant.variantId = :variantId")
+    int deleteByVariantId(Long variantId);
 }

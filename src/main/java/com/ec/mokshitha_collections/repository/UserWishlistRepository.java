@@ -17,6 +17,11 @@ public interface UserWishlistRepository extends JpaRepository<UserWishlist, Long
 	@Query("DELETE FROM UserWishlist w WHERE w.product.productId = :productId")
 	void deleteByProductId(Long productId);
 
+	/** Remove every wishlist row for one variant (variant delete). */
+	@Modifying
+	@Query("DELETE FROM UserWishlist w WHERE w.variant.variantId = :variantId")
+	int deleteByVariantId(Long variantId);
+
 	/** Wishlist is now keyed on the variant, so the same product can appear
 	 *  in several colours. */
 	Optional<UserWishlist> findByUserUserIdAndVariantVariantId(Long userId, Long variantId);

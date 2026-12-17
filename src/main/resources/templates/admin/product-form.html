@@ -582,7 +582,7 @@
     function deleteVariant(btn) {
         const vid = variantIdOf(btn);
         const color = btn.dataset.color;
-        confirmThen('Delete variant "' + color + '"? Its images will also be removed.', async () => {
+        confirmThen('Delete variant "' + color + '"?\n\nIts uploaded images are deleted too, and it is removed from any customer carts and wishlists. Past orders are unaffected. This cannot be undone.', async () => {
             try {
                 await adminApi('DELETE', '/api/admin/products/' + PRODUCT_ID + '/variants/' + vid);
                 toast('Variant deleted', 'success');
