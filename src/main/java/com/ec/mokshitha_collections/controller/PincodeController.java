@@ -1,13 +1,20 @@
 package com.ec.mokshitha_collections.controller;
 
+import com.ec.mokshitha_collections.config.ExpiredCertTolerantTrustManager;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.client.RestClient;
 
+import java.net.http.HttpClient;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -20,7 +27,35 @@ import java.util.Map;
 @RequestMapping("/api/pincode")
 public class PincodeController {
 
-    private final RestClient restClient = RestClient.create();
+    private static final Logger log = LoggerFactory.getLogger(PincodeController.class);
+    private static final String PINCODE_HOST = "api.postalpincode.in";
+
+    private final RestClient restClient;
+
+    /**
+     * The client used ONLY for India Post's PIN lookup. Its certificate checks
+     * are the normal ones, except that a recently expired certificate for this
+     * one host is tolerated for {@code app.pincode.expired-cert-grace-days}
+     * (see {@link ExpiredCertTolerantTrustManager}). Set the property to 0 to
+     * switch the grace off.
+     */
+    public PincodeController(@Value("${app.pincode.expired-cert-grace-days:30}") long graceDays) {
+        // HTTP/1.1: the provider's IIS server cancels HTTP/2 requests (RST_STREAM).
+        HttpClient.Builder http = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofSeconds(5));
+        if (graceDays > 0) {
+            http.sslContext(ExpiredCertTolerantTrustManager.sslContextFor(PINCODE_HOST, Duration.ofDays(graceDays)));
+        }
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(http.build());
+        factory.setReadTimeout(Duration.ofSeconds(8));
+        this.restClient = RestClient.builder()
+                .requestFactory(factory)
+                // The provider drops requests whose User-Agent says "Java", so name ourselves.
+                .defaultHeader("User-Agent", "MokshithaCollections/1.0")
+                .defaultHeader("Accept", "application/json")
+                .build();
+    }
 
     @GetMapping("/{pin}")
     public ResponseEntity<Map<String, Object>> lookup(@PathVariable String pin) {
@@ -29,7 +64,7 @@ public class PincodeController {
         }
         try {
             List<Map<String, Object>> resp = restClient.get()
-                    .uri("https://api.postalpincode.in/pincode/{pin}", pin)
+                    .uri("https://" + PINCODE_HOST + "/pincode/{pin}", pin)
                     .retrieve()
                     .body(new ParameterizedTypeReference<List<Map<String, Object>>>() {});
 
@@ -49,6 +84,7 @@ public class PincodeController {
             return ResponseEntity.ok(Map.of("found", false, "message", "PIN not found"));
         } catch (Exception e) {
             // Network/parse failure — let the UI fall back to manual entry.
+            log.warn("PIN lookup failed for {}: {}", pin, e.toString(), e);
             return ResponseEntity.ok(Map.of("found", false, "message", "Lookup unavailable"));
         }
     }
