@@ -1708,11 +1708,11 @@
                             if (ok && d.orderId) {
                                 window.location.href = '/orders/' + d.orderId + '/success';
                             } else {
-                                alert((d && d.message) || 'Payment verification failed. If money was deducted it will be refunded.');
+                                alert((d && d.message) || 'We could not confirm your payment yet. If money was deducted, your order will appear in My Orders within a few minutes — please do not pay again.');
                                 resetBtn(original);
                             }
                         })
-                        .catch(() => { alert('Could not verify payment. Please contact support if money was deducted.'); resetBtn(original); });
+                        .catch(() => { alert('We could not confirm your payment yet. If money was deducted, your order will appear in My Orders within a few minutes — please do not pay again.'); resetBtn(original); });
                     },
                     modal: { ondismiss: function () { releaseReservation(); resetBtn(original); } }
                 });

@@ -1,16 +1,20 @@
 package com.ec.mokshitha_collections.service.payment;
 
 import com.ec.mokshitha_collections.exception.BadRequestException;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -18,9 +22,35 @@ import java.util.Map;
  * JDK crypto for signature checks. Keeps the secret server-side only.
  */
 @Component
+@Slf4j
 public class RazorpayClient {
 
-    private final RestClient rest = RestClient.create();
+    /** Explicit timeouts: without them a hung connection to Razorpay would pin a
+     *  request thread (and, in the sweep, the scheduler) indefinitely. */
+    private final RestClient rest = RestClient.builder()
+            .requestFactory(timeouts())
+            .build();
+
+    private static SimpleClientHttpRequestFactory timeouts() {
+        SimpleClientHttpRequestFactory f = new SimpleClientHttpRequestFactory();
+        f.setConnectTimeout(Duration.ofSeconds(5));
+        f.setReadTimeout(Duration.ofSeconds(15));
+        return f;
+    }
+
+    /** What Razorpay says about the payments made against one of our orders. */
+    public enum PaymentState {
+        /** Money taken — we owe the customer an order. */
+        CAPTURED,
+        /** Authorised, capture pending (auto-capture is on) — not final yet. */
+        AUTHORIZED,
+        /** No successful payment on this order (none, failed or refunded). */
+        NOT_PAID,
+        /** Couldn't ask Razorpay (network error, bad response). */
+        UNKNOWN
+    }
+
+    public record OrderPaymentCheck(PaymentState state, String paymentId) {}
 
     @Value("${razorpay.key-id:}")
     private String keyId;
@@ -71,6 +101,44 @@ public class RazorpayClient {
             throw e;
         } catch (Exception e) {
             throw new BadRequestException("Could not reach the payment gateway. Please try again.");
+        }
+    }
+
+    /**
+     * Asks Razorpay whether any payment against this order went through
+     * (GET /v1/orders/{id}/payments). Used before freeing a hold, so a payment
+     * whose browser callback and webhook both got lost is still turned into an
+     * order instead of being silently released. Never throws.
+     */
+    @SuppressWarnings("unchecked")
+    public OrderPaymentCheck checkOrderPayments(String razorpayOrderId) {
+        if (!isConfigured()) return new OrderPaymentCheck(PaymentState.NOT_PAID, null);
+        String basic = Base64.getEncoder()
+                .encodeToString((keyId + ":" + keySecret).getBytes(StandardCharsets.UTF_8));
+        try {
+            Map<String, Object> body = rest.get()
+                    .uri("https://api.razorpay.com/v1/orders/{id}/payments", razorpayOrderId)
+                    .header(HttpHeaders.AUTHORIZATION, "Basic " + basic)
+                    .retrieve()
+                    .body(Map.class);
+            Object items = body != null ? body.get("items") : null;
+            if (!(items instanceof List<?> list)) {
+                return new OrderPaymentCheck(PaymentState.UNKNOWN, null);
+            }
+            String authorizedId = null;
+            for (Object o : list) {
+                if (!(o instanceof Map<?, ?> p)) continue;
+                String status = String.valueOf(p.get("status"));
+                String id = p.get("id") == null ? null : p.get("id").toString();
+                if ("captured".equals(status)) return new OrderPaymentCheck(PaymentState.CAPTURED, id);
+                if ("authorized".equals(status)) authorizedId = id;
+            }
+            return authorizedId != null
+                    ? new OrderPaymentCheck(PaymentState.AUTHORIZED, authorizedId)
+                    : new OrderPaymentCheck(PaymentState.NOT_PAID, null);
+        } catch (Exception e) {
+            log.warn("Could not check payments for Razorpay order {}: {}", razorpayOrderId, e.getMessage());
+            return new OrderPaymentCheck(PaymentState.UNKNOWN, null);
         }
     }
 

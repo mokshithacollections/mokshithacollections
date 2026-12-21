@@ -17,7 +17,11 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -33,8 +37,11 @@ import java.util.Set;
  *    and stores a {@link PendingCheckout} snapshot. No real Order yet.
  *  - {@link #confirm} (called after browser/webhook signature checks) turns the
  *    snapshot into a paid Order, clears the cart, marks the hold CONFIRMED.
- *  - {@link #release} returns reserved stock on failure; {@link #releaseExpired}
- *    sweeps abandoned holds on a schedule.
+ *  - {@link #cancel} (widget closed) and {@link #releaseExpired} (scheduled
+ *    sweep) free the stock — but only after Razorpay confirms nothing was paid;
+ *    if it was, they create the order instead.
+ *  - A payment that lands after its hold was freed still becomes an order
+ *    (stock is re-taken). A paid order is never refused.
  */
 @Service
 @RequiredArgsConstructor
@@ -42,6 +49,7 @@ import java.util.Set;
 public class PaymentService {
 
     private final UserCartRepository cartRepository;
+    private final CartItemRepository cartItemRepository;
     private final UserRepository userRepository;
     private final AddressRepository addressRepository;
     private final ProductVariantRepository variantRepository;
@@ -54,6 +62,7 @@ public class PaymentService {
     private final OfferRedemptionRepository offerRedemptionRepository;
     private final EmailService emailService;
     private final JdbcTemplate jdbc;
+    private final PlatformTransactionManager txManager;
 
     @Value("${razorpay.currency:INR}")
     private String currency;
@@ -185,27 +194,40 @@ public class PaymentService {
     }
 
     /**
-     * Finalises a paid checkout into a real Order. Idempotent: a repeat call for
-     * an already-confirmed checkout returns the existing order id.
+     * Finalises a paid checkout into a real Order. Called only after a verified
+     * signature (browser callback or webhook), i.e. Razorpay has the money.
+     * Idempotent: a repeat call for an already-confirmed checkout returns the
+     * existing order id.
      */
     @Transactional
     public Long confirm(String razorpayOrderId, String razorpayPaymentId) {
-        // Serialize concurrent confirms for the SAME payment. The browser /verify
-        // call and the Razorpay webhook routinely fire at almost the same instant;
-        // without this, both threads read the checkout as still-HELD, both pass the
-        // CONFIRMED guard below, and both INSERT an order — producing two orders
-        // with the same razorpay order/payment id (the bug we hit). A tx-scoped
-        // advisory lock keyed on the razorpay order id makes the second caller wait
-        // for the first to commit, so it then sees CONFIRMED and returns the
-        // existing order instead of duplicating it. Auto-releases on commit/rollback.
+        lockCheckout(razorpayOrderId);
+        PendingCheckout pending = pendingRepository.findByRazorpayOrderId(razorpayOrderId)
+                .orElseThrow(() -> new ResourceNotFoundException("Checkout session not found"));
+        return confirmLocked(pending, razorpayPaymentId);
+    }
+
+    /**
+     * Serializes everything that changes one checkout's state — confirm (browser
+     * + webhook), cancel, and the expiry sweep. Without it they race: e.g. the
+     * browser /verify and the webhook both INSERT an order (duplicate orders), or
+     * a cancel frees the stock of a checkout that is being paid at that moment.
+     * A tx-scoped Postgres advisory lock on the razorpay order id makes the
+     * second caller wait for the first to commit and then see its result.
+     * Released automatically on commit/rollback. Must run inside a transaction.
+     */
+    private void lockCheckout(String razorpayOrderId) {
         try {
             jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtext(?))", razorpayOrderId);
         } catch (Exception e) {
-            log.warn("Advisory lock unavailable, confirm() is not fully serialized: {}", e.getMessage());
+            log.warn("Advisory lock unavailable, checkout {} is not fully serialized: {}",
+                    razorpayOrderId, e.getMessage());
         }
+    }
 
-        PendingCheckout pending = pendingRepository.findByRazorpayOrderId(razorpayOrderId)
-                .orElseThrow(() -> new ResourceNotFoundException("Checkout session not found"));
+    /** Creates the order for a checkout we hold the lock for. */
+    private Long confirmLocked(PendingCheckout pending, String razorpayPaymentId) {
+        String razorpayOrderId = pending.getRazorpayOrderId();
 
         if (pending.getStatus() == PendingCheckoutStatus.CONFIRMED) {
             // Already processed (e.g. webhook + browser both fired) — return the order.
@@ -213,8 +235,22 @@ public class PaymentService {
                     .map(Order::getOrderId).orElse(null);
         }
         if (pending.getStatus() == PendingCheckoutStatus.RELEASED) {
-            // Hold expired/failed and stock was returned — can't fulfil now.
-            throw new BadRequestException("This checkout has expired. Please try again.");
+            // The customer PAID, but the hold was already freed (widget closed,
+            // timed out, or the hold expired before the payment landed — common
+            // with UPI where the customer approves in their app minutes later).
+            // The money is with us, so we must not refuse: take the stock again
+            // and create the order. If something sold out meanwhile, still create
+            // the order (never lose a paid order) and flag it loudly for the admin
+            // to fulfil or refund.
+            for (PendingCheckoutItem it : pending.getItems()) {
+                if (variantRepository.reserveStock(it.getVariantId(), it.getQuantity()) == 0) {
+                    log.error("PAID order for Razorpay order {} but variant {} ({} x{}) is no longer in stock"
+                            + " — fulfil or refund manually", razorpayOrderId, it.getVariantId(),
+                            it.getProductName(), it.getQuantity());
+                }
+            }
+            log.warn("Late payment {} for released checkout {} — creating the order anyway",
+                    razorpayPaymentId, razorpayOrderId);
         }
 
         Order order = Order.builder()
@@ -265,31 +301,113 @@ public class PaymentService {
                         .build()));
         }
 
-        // Order-placed confirmation email (online payment).
-        userRepository.findById(pending.getUserId()).ifPresent(u ->
-                emailService.sendOrderPlaced(u.getEmail(), u.getFirstName(),
-                        saved.getOrderNumber(), saved.getTotalAmount()));
-
         // Remove the purchased lines from the cart (leave anything else) — but a
         // "Buy Now" checkout never used the cart, so leave it completely alone.
-        if (!Boolean.TRUE.equals(pending.getBuyNow())) {
-            cartRepository.findByUserIdWithItems(pending.getUserId()).ifPresent(cart -> {
-                cart.getItems().removeIf(ci -> orderedVariantIds.contains(ci.getVariant().getVariantId()));
-                cartRepository.save(cart);
-            });
+        // Bulk DELETE: can't throw if a line was already removed, so it can never
+        // roll back this paid order.
+        if (!Boolean.TRUE.equals(pending.getBuyNow()) && !orderedVariantIds.isEmpty()) {
+            cartItemRepository.deleteByUserIdAndVariantIds(pending.getUserId(), orderedVariantIds);
         }
 
         pending.setStatus(PendingCheckoutStatus.CONFIRMED);
         pendingRepository.save(pending);
+
+        // Order-placed email ONLY after the order is really committed. Sending it
+        // inside the transaction meant a later failure rolled the order back while
+        // the customer had already been told "we've received your order".
+        userRepository.findById(pending.getUserId()).ifPresent(u -> {
+            String to = u.getEmail(), name = u.getFirstName();
+            String orderNumber = saved.getOrderNumber();
+            BigDecimal total = saved.getTotalAmount();
+            afterCommit(() -> emailService.sendOrderPlaced(to, name, orderNumber, total));
+        });
+
+        log.info("Order {} created for Razorpay order {} / payment {}",
+                saved.getOrderNumber(), razorpayOrderId, razorpayPaymentId);
         return saved.getOrderId();
     }
 
-    /** Returns reserved stock and marks the hold RELEASED (failure / expiry). */
-    @Transactional
-    public void release(String razorpayOrderId) {
-        pendingRepository.findByRazorpayOrderId(razorpayOrderId)
-                .filter(p -> p.getStatus() == PendingCheckoutStatus.HELD)
-                .ifPresent(this::releasePending);
+    /** Runs the action after the current transaction commits (never on rollback). */
+    private static void afterCommit(Runnable action) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    action.run();
+                }
+            });
+        } else {
+            action.run();
+        }
+    }
+
+    /**
+     * The customer closed / timed out the Razorpay widget. Frees the stock only
+     * if Razorpay confirms nothing was paid — with UPI the customer often pays in
+     * their app AFTER the widget has closed. Only the checkout's owner may cancel.
+     */
+    public void cancel(String razorpayOrderId, Long userId) {
+        settle(razorpayOrderId, userId, false);
+    }
+
+    /**
+     * Sweeps expired holds every minute. Before freeing a hold it asks Razorpay
+     * whether the order was actually paid: if so the order is created here, so a
+     * payment whose browser callback AND webhook both got lost still becomes an
+     * order (this is the safety net for "money received, no order").
+     */
+    @Scheduled(fixedDelay = 60_000)
+    public void releaseExpired() {
+        List<String> expired = pendingRepository
+                .findByStatusAndExpiresAtBefore(PendingCheckoutStatus.HELD, LocalDateTime.now())
+                .stream().map(PendingCheckout::getRazorpayOrderId).toList();
+        for (String razorpayOrderId : expired) {
+            try {
+                settle(razorpayOrderId, null, true);
+            } catch (Exception e) {
+                log.error("Could not settle expired checkout {}", razorpayOrderId, e);
+            }
+        }
+    }
+
+    /** How long past expiry we keep a hold when Razorpay can't be reached. */
+    private static final long UNKNOWN_GRACE_HOURS = 6;
+
+    /**
+     * Decides a HELD checkout's fate from Razorpay's answer: paid → create the
+     * order; not paid → free the stock; can't tell yet → keep holding (the sweep
+     * asks again next minute). The Razorpay call happens BEFORE the transaction,
+     * so no DB lock is held while waiting on the network.
+     */
+    private void settle(String razorpayOrderId, Long requiredOwner, boolean fromSweep) {
+        RazorpayClient.OrderPaymentCheck check = razorpay.checkOrderPayments(razorpayOrderId);
+        new TransactionTemplate(txManager).executeWithoutResult(status -> {
+            lockCheckout(razorpayOrderId);
+            pendingRepository.findByRazorpayOrderId(razorpayOrderId)
+                    .filter(p -> p.getStatus() == PendingCheckoutStatus.HELD)
+                    .filter(p -> requiredOwner == null || requiredOwner.equals(p.getUserId()))
+                    .ifPresent(p -> {
+                        switch (check.state()) {
+                            case CAPTURED -> {
+                                log.warn("Checkout {} was paid ({}) but never confirmed — creating the order now",
+                                        razorpayOrderId, check.paymentId());
+                                confirmLocked(p, check.paymentId());
+                            }
+                            case NOT_PAID -> releasePending(p);
+                            case AUTHORIZED -> log.info("Checkout {} has an authorised payment, waiting for capture",
+                                    razorpayOrderId);
+                            case UNKNOWN -> {
+                                // Don't hold stock forever if Razorpay stays unreachable.
+                                // Releasing is still safe: a payment that lands later is
+                                // turned into an order by the RELEASED path in confirm.
+                                if (fromSweep && p.getExpiresAt() != null && p.getExpiresAt()
+                                        .isBefore(LocalDateTime.now().minusHours(UNKNOWN_GRACE_HOURS))) {
+                                    releasePending(p);
+                                }
+                            }
+                        }
+                    });
+        });
     }
 
     private void releasePending(PendingCheckout pending) {
@@ -299,17 +417,6 @@ public class PaymentService {
         pending.setStatus(PendingCheckoutStatus.RELEASED);
         pendingRepository.save(pending);
         log.info("Released reservation for Razorpay order {}", pending.getRazorpayOrderId());
-    }
-
-    /** Sweeps abandoned holds (browser closed, never paid) every minute. */
-    @Scheduled(fixedDelay = 60_000)
-    @Transactional
-    public void releaseExpired() {
-        List<PendingCheckout> expired = pendingRepository
-                .findByStatusAndExpiresAtBefore(PendingCheckoutStatus.HELD, LocalDateTime.now());
-        for (PendingCheckout p : expired) {
-            releasePending(p);
-        }
     }
 
     /** Appends a snapshot line for a (already-reserved) variant; returns its line total. */

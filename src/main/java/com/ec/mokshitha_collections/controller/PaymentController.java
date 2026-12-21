@@ -1,5 +1,6 @@
 package com.ec.mokshitha_collections.controller;
 
+import com.ec.mokshitha_collections.exception.ResourceNotFoundException;
 import com.ec.mokshitha_collections.security.CustomUserDetails;
 import com.ec.mokshitha_collections.service.payment.PaymentService;
 import com.ec.mokshitha_collections.service.payment.RazorpayClient;
@@ -53,13 +54,15 @@ public class PaymentController {
     }
 
     /**
-     * Frees the reserved stock when the customer closes/abandons the Razorpay
-     * widget or it times out, so the items aren't locked until the hold expires.
-     * No-op if the checkout was already paid/confirmed (only HELD ones release).
+     * The customer closed / timed out the Razorpay widget. Frees the reserved
+     * stock early — but only after Razorpay confirms the order wasn't paid (a UPI
+     * payment can complete in the customer's app after the widget closed; then
+     * the order is created instead). Only the checkout's owner can cancel it.
      */
     @PostMapping("/cancel")
-    public ResponseEntity<Map<String, Object>> cancel(@RequestParam("razorpay_order_id") String orderId) {
-        paymentService.release(orderId);
+    public ResponseEntity<Map<String, Object>> cancel(@RequestParam("razorpay_order_id") String orderId,
+                                                      @AuthenticationPrincipal CustomUserDetails principal) {
+        paymentService.cancel(orderId, principal.getUserId());
         return ResponseEntity.ok(Map.of("status", "ok"));
     }
 
@@ -75,23 +78,43 @@ public class PaymentController {
             log.warn("Razorpay webhook with invalid/missing signature ignored");
             return ResponseEntity.badRequest().body("invalid signature");
         }
+        Map<String, Object> root;
         try {
-            Map<String, Object> root = JsonParserFactory.getJsonParser().parseMap(rawBody);
-            String event = str(root.get("event"));
-            if ("payment.captured".equals(event) || "order.paid".equals(event)) {
-                String orderId = str(nav(root, "payload", "payment", "entity", "order_id"));
-                String paymentId = str(nav(root, "payload", "payment", "entity", "id"));
-                if (orderId == null) {
-                    orderId = str(nav(root, "payload", "order", "entity", "id"));
-                }
-                if (orderId != null) paymentService.confirm(orderId, paymentId);
-            } else if ("payment.failed".equals(event)) {
-                String orderId = str(nav(root, "payload", "payment", "entity", "order_id"));
-                if (orderId != null) paymentService.release(orderId);
-            }
+            root = JsonParserFactory.getJsonParser().parseMap(rawBody);
         } catch (Exception e) {
-            log.error("Failed to process Razorpay webhook", e);
-            // Still 200 so Razorpay doesn't retry-storm on unparseable noise.
+            log.warn("Unparseable Razorpay webhook body ignored");
+            return ResponseEntity.ok("ok");   // retrying the same bytes can't help
+        }
+        String event = str(root.get("event"));
+        if ("payment.captured".equals(event) || "order.paid".equals(event)) {
+            String orderId = str(nav(root, "payload", "payment", "entity", "order_id"));
+            String paymentId = str(nav(root, "payload", "payment", "entity", "id"));
+            if (orderId == null) {
+                orderId = str(nav(root, "payload", "order", "entity", "id"));
+            }
+            if (orderId != null) {
+                try {
+                    paymentService.confirm(orderId, paymentId);
+                } catch (ResourceNotFoundException e) {
+                    // Not one of our checkouts (e.g. another environment sharing the
+                    // Razorpay account) — acknowledge so Razorpay doesn't keep retrying.
+                    log.warn("Razorpay webhook for unknown order {} ignored", orderId);
+                } catch (Exception e) {
+                    // A paid order failed to save. Answer 500 so Razorpay RETRIES
+                    // the webhook (it does, with backoff, for ~24h) instead of
+                    // treating it as delivered and the order being lost.
+                    log.error("Failed to create order for paid Razorpay order {} (payment {}) — Razorpay will retry",
+                            orderId, paymentId, e);
+                    return ResponseEntity.internalServerError().body("retry");
+                }
+            }
+        } else if ("payment.failed".equals(event)) {
+            // Deliberately NOT releasing the hold: Razorpay lets the customer retry
+            // on the same order (e.g. UPI fails, then card succeeds). Freeing stock
+            // here made that successful retry hit an "expired" checkout. Abandoned
+            // holds are freed by the expiry sweep after checking with Razorpay.
+            log.info("Razorpay payment attempt failed for order {}",
+                    str(nav(root, "payload", "payment", "entity", "order_id")));
         }
         return ResponseEntity.ok("ok");
     }

@@ -25,6 +25,17 @@ public interface CartItemRepository extends JpaRepository<CartItem, Long> {
     @Query("DELETE FROM CartItem ci WHERE ci.variant.variantId = :variantId")
     int deleteByVariantId(Long variantId);
 
+    /** Remove the purchased variants from a user's cart after payment. A bulk
+     *  DELETE (unlike removing entities) can't fail if a line is already gone —
+     *  so it can never roll back the paid order it runs inside. */
+    @Modifying
+    @Query("""
+            DELETE FROM CartItem ci
+            WHERE ci.cart.cartId IN (SELECT c.cartId FROM UserCart c WHERE c.user.userId = :userId)
+              AND ci.variant.variantId IN :variantIds
+            """)
+    int deleteByUserIdAndVariantIds(Long userId, java.util.Collection<Long> variantIds);
+
     long countByCartCartId(Long cartId);
 
     /** Returns the distinct product ids currently in this user's cart — used
