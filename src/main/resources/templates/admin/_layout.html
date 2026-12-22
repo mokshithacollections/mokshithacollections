@@ -38,6 +38,11 @@
                 </a>
             </li>
             <li>
+                <a th:href="@{/admin/visitors}" th:classappend="${active == 'visitors'} ? 'active'">
+                    <i class="fas fa-chart-column"></i> Visitors
+                </a>
+            </li>
+            <li>
                 <a th:href="@{/admin/products}" th:classappend="${active == 'products'} ? 'active'">
                     <i class="fas fa-box"></i> Products
                 </a>

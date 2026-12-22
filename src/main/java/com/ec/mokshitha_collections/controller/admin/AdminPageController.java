@@ -19,6 +19,7 @@ import com.ec.mokshitha_collections.service.admin.AdminOrderService;
 import com.ec.mokshitha_collections.service.admin.AdminProductService;
 import com.ec.mokshitha_collections.service.admin.AdminReviewService;
 import com.ec.mokshitha_collections.service.admin.AdminUserService;
+import com.ec.mokshitha_collections.service.admin.VisitStatsService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -55,6 +56,7 @@ public class AdminPageController {
     private final AdminUserService userService;
     private final EnquiryService enquiryService;
     private final AdminOfferService offerService;
+    private final VisitStatsService visitStatsService;
 
     private final ProductRepository productRepository;
     private final OrderRepository orderRepository;
@@ -78,6 +80,25 @@ public class AdminPageController {
         model.addAttribute("recentOrders",
                 orderService.list(null, PageRequest.of(0, 5)).getContent());
         return "admin/dashboard";
+    }
+
+    /* ---------- Visitors ---------- */
+
+    /**
+     * Storefront visitor counts (admins excluded). range = today | yesterday |
+     * week | month | custom (with from/to as yyyy-MM-dd).
+     */
+    @GetMapping("/visitors")
+    public String visitors(@RequestParam(required = false) String range,
+                           @RequestParam(required = false)
+                           @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) LocalDate from,
+                           @RequestParam(required = false)
+                           @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) LocalDate to,
+                           Model model) {
+        VisitStatsService.Range r = visitStatsService.resolve(range, from, to);
+        model.addAttribute("report", visitStatsService.report(r));
+        model.addAttribute("today", visitStatsService.today());
+        return "admin/visitors";
     }
 
     /* ---------- Products ---------- */

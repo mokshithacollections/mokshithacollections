@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{admin/_layout :: head('Visitors')}"></head>
+<body>
+<div class="admin-shell">
+    <aside th:replace="~{admin/_layout :: sidebar('visitors')}"></aside>
+
+    <main class="admin-main" th:with="r=${report.range()}, t=${report.totals()}">
+        <div class="admin-page-header">
+            <div>
+                <h1>Visitors</h1>
+                <div class="breadcrumb">
+                    <span th:text="${r.label()}">Mon, 22 Dec 2026</span>
+                    · admin visits are not counted
+                </div>
+            </div>
+        </div>
+
+        <!-- Range picker -->
+        <div class="filter-tabs" role="tablist" aria-label="Date range">
+            <a class="filter-tab" th:href="@{/admin/visitors(range='today')}"
+               th:classappend="${r.key() == 'today'} ? 'active'">Today</a>
+            <a class="filter-tab" th:href="@{/admin/visitors(range='yesterday')}"
+               th:classappend="${r.key() == 'yesterday'} ? 'active'">Yesterday</a>
+            <a class="filter-tab" th:href="@{/admin/visitors(range='week')}"
+               th:classappend="${r.key() == 'week'} ? 'active'" title="Last 7 days, including today">Last week</a>
+            <a class="filter-tab" th:href="@{/admin/visitors(range='month')}"
+               th:classappend="${r.key() == 'month'} ? 'active'" title="Last 30 days, including today">Last month</a>
+            <button type="button" class="filter-tab" id="customToggle"
+                    th:classappend="${r.key() == 'custom'} ? 'active'"
+                    th:attr="aria-expanded=${r.key() == 'custom'}"
+                    onclick="toggleCustom()"><i class="fas fa-calendar-days"></i> Custom</button>
+        </div>
+
+        <form id="customRange" class="visit-custom" method="get" th:action="@{/admin/visitors}"
+              th:hidden="${r.key() != 'custom'}">
+            <input type="hidden" name="range" value="custom">
+            <label>From
+                <input type="date" name="from" th:value="${r.from()}" th:max="${today}" required>
+            </label>
+            <label>To
+                <input type="date" name="to" th:value="${r.to()}" th:max="${today}" required>
+            </label>
+            <button type="submit" class="btn btn-primary btn-sm"><i class="fas fa-check"></i> Show</button>
+        </form>
+
+        <!-- Headline numbers -->
+        <div class="stat-grid">
+            <div class="stat-card">
+                <div class="stat-head">
+                    <div class="label">Unique visitors</div>
+                    <span class="stat-icon"><i class="fas fa-user-group"></i></span>
+                </div>
+                <div class="value" th:text="${t.visitors()}">0</div>
+                <div class="stat-note">Different browsers that opened the site</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-head">
+                    <div class="label">Page views</div>
+                    <span class="stat-icon"><i class="fas fa-eye"></i></span>
+                </div>
+                <div class="value" th:text="${t.pageViews()}">0</div>
+                <div class="stat-note" th:text="${t.pagesPerVisitor()} + ' pages per visitor'">0 pages per visitor</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-head">
+                    <div class="label">Signed-in customers</div>
+                    <span class="stat-icon"><i class="fas fa-user-check"></i></span>
+                </div>
+                <div class="value" th:text="${t.customers()}">0</div>
+                <div class="stat-note">Customer accounts that visited</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-head">
+                    <div class="label">Guest visitors</div>
+                    <span class="stat-icon"><i class="fas fa-user-secret"></i></span>
+                </div>
+                <div class="value" th:text="${t.guests()}">0</div>
+                <div class="stat-note">Browsed without signing in</div>
+            </div>
+        </div>
+
+        <!-- Visitors over time -->
+        <div class="card">
+            <h2>
+                <i class="fas fa-chart-column"></i>
+                <span th:text="${report.hourly()} ? 'Visitors by hour' : 'Visitors by day'">Visitors by day</span>
+            </h2>
+
+            <div class="vchart" th:if="${t.visitors() > 0}">
+                <div class="vchart-y" aria-hidden="true">
+                    <span style="top:0" th:text="${report.axisMax()}">10</span>
+                    <span style="top:50%" th:text="${report.axisMax() / 2}">5</span>
+                    <span style="top:100%">0</span>
+                </div>
+                <div class="vchart-main">
+                    <div class="vchart-plot">
+                        <div class="vchart-grid" style="top:0"></div>
+                        <div class="vchart-grid" style="top:50%"></div>
+                        <div class="vchart-grid base" style="top:100%"></div>
+                        <div class="vchart-bars">
+                            <div class="vbar" tabindex="0" th:each="b : ${report.buckets()}"
+                                 th:attr="data-when=${b.fullLabel()}, data-visitors=${b.visitors()}, data-views=${b.pageViews()},
+                                          aria-label=${b.fullLabel() + ': ' + b.visitors() + ' visitors, ' + b.pageViews() + ' page views'}">
+                                <div class="vbar-fill" th:if="${b.visitors() > 0}"
+                                     th:style="'height:' + ${b.heightPct()} + '%'"></div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="vchart-x" aria-hidden="true">
+                        <span th:each="b : ${report.buckets()}" th:text="${b.showLabel()} ? ${b.label()} : ''"></span>
+                    </div>
+                </div>
+                <div class="vchart-tip" id="vchartTip" role="status" hidden></div>
+            </div>
+
+            <div class="empty-row" th:if="${t.visitors() == 0}">
+                <i class="fas fa-chart-column"></i>No visitors in this period.
+            </div>
+
+            <details class="vchart-table" th:if="${t.visitors() > 0}">
+                <summary>Show as table</summary>
+                <table class="admin-table">
+                    <thead>
+                    <tr>
+                        <th th:text="${report.hourly()} ? 'Hour' : 'Date'">Date</th>
+                        <th class="num">Visitors</th>
+                        <th class="num">Page views</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    <tr th:each="b : ${report.buckets()}">
+                        <td th:text="${b.fullLabel()}">Mon, 22 Dec 2026</td>
+                        <td class="num" th:text="${b.visitors()}">0</td>
+                        <td class="num" th:text="${b.pageViews()}">0</td>
+                    </tr>
+                    </tbody>
+                </table>
+            </details>
+        </div>
+
+        <!-- Most viewed pages -->
+        <div class="card">
+            <h2><i class="fas fa-ranking-star"></i> Most viewed pages</h2>
+            <div class="table-wrap" style="border:0; box-shadow:none;">
+                <table class="admin-table">
+                    <thead>
+                    <tr>
+                        <th>Page</th>
+                        <th class="num">Page views</th>
+                        <th class="num">Visitors</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    <tr th:each="p : ${report.topPages()}">
+                        <td>
+                            <div th:text="${p.label()}">Shop</div>
+                            <div class="page-path" th:if="${p.label() != p.path()}" th:text="${p.path()}">/shop</div>
+                        </td>
+                        <td class="num" th:text="${p.pageViews()}">0</td>
+                        <td class="num" th:text="${p.visitors()}">0</td>
+                    </tr>
+                    <tr th:if="${#lists.isEmpty(report.topPages())}">
+                        <td class="empty-row" colspan="3"><i class="fas fa-file-lines"></i>No page views in this period.</td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <p class="visit-footnote">
+            <i class="fas fa-circle-info"></i>
+            A visitor is one browser: the same person on a phone and a laptop counts twice.
+            Admins (even after logging out on the same browser), search-engine bots and link previews are not counted.
+            Counting started when this feature went live.
+        </p>
+    </main>
+</div>
+
+<div th:replace="~{admin/_layout :: scripts}"></div>
+<script>
+    function toggleCustom() {
+        var form = document.getElementById('customRange');
+        var btn = document.getElementById('customToggle');
+        form.hidden = !form.hidden;
+        btn.setAttribute('aria-expanded', String(!form.hidden));
+        if (!form.hidden) form.querySelector('input[name=from]').focus();
+    }
+
+    // Custom range: keep "From" <= "To" while picking.
+    (function () {
+        var form = document.getElementById('customRange');
+        if (!form) return;
+        var from = form.querySelector('input[name=from]');
+        var to = form.querySelector('input[name=to]');
+        from.addEventListener('change', function () { to.min = from.value; });
+        to.addEventListener('change', function () { from.max = to.value || from.max; });
+    })();
+
+    // Hover / focus tooltip for each bar (the whole column is the hit target).
+    (function () {
+        var chart = document.querySelector('.vchart');
+        var tip = document.getElementById('vchartTip');
+        if (!chart || !tip) return;
+        function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+        function show(bar) {
+            var v = parseInt(bar.dataset.visitors, 10), pv = parseInt(bar.dataset.views, 10);
+            tip.innerHTML = '';
+            var when = document.createElement('div'); when.className = 'tip-when'; when.textContent = bar.dataset.when;
+            var a = document.createElement('div'); a.innerHTML = '<strong></strong>'; a.firstChild.textContent = plural(v, 'visitor', 'visitors');
+            var b = document.createElement('div'); b.className = 'tip-sub'; b.textContent = plural(pv, 'page view', 'page views');
+            tip.append(when, a, b);
+            tip.hidden = false;
+            var cr = chart.getBoundingClientRect(), br = bar.getBoundingClientRect();
+            var x = br.left - cr.left + br.width / 2;
+            var half = tip.offsetWidth / 2;
+            x = Math.max(half, Math.min(cr.width - half, x));
+            tip.style.left = x + 'px';
+            bar.classList.add('is-active');
+        }
+        function hide(bar) { tip.hidden = true; bar.classList.remove('is-active'); }
+        chart.querySelectorAll('.vbar').forEach(function (bar) {
+            bar.addEventListener('mouseenter', function () { show(bar); });
+            bar.addEventListener('mouseleave', function () { hide(bar); });
+            bar.addEventListener('focus', function () { show(bar); });
+            bar.addEventListener('blur', function () { hide(bar); });
+        });
+    })();
+</script>
+</body>
+</html>
